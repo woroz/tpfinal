@@ -4,7 +4,8 @@ import { hashPassword } from '../utils/hash.js'
 // Ejecutar con npm run seed solamente sobre una base de demostración.
 // Las cuentas @mentorar.test usan la contraseña prueba123, que se restablece al ejecutar la seed.
 // La presentación es el 9 de diciembre de 2026 a las 20:00 de Argentina (UTC-3).
-// Ubicación base: Neuquén capital; se puede cambiar con SEED_LAT y SEED_LNG.
+// Ubicaciones de demostración en Neuquén, Cipolletti y Plottier.
+// SEED_LAT y SEED_LNG desplazan el conjunto respecto de Neuquén capital.
 const LAT = Number(process.env.SEED_LAT ?? -38.9516)
 const LNG = Number(process.env.SEED_LNG ?? -68.0591)
  
@@ -13,12 +14,12 @@ const DIAS_SEMANA = [0, 1, 2, 3, 4, 5, 6]
 const INICIO_PRESENTACION = new Date('2026-12-09T20:00:00-03:00')
 const FIN_PRESENTACION = new Date('2026-12-09T21:00:00-03:00')
 
-async function completarPerfil(idUsuario: string, biografia: string) {
+async function completarPerfil(idUsuario: string, biografia: string, ubicacion?: { ciudad: string; provincia: string }) {
     const perfil = await prisma.perfil.findUnique({ where: { id_usuario: idUsuario } })
     const datos = {
         biografia: perfil?.biografia ?? biografia,
-        ciudad: perfil?.ciudad ?? 'Neuquén',
-        provincia: perfil?.provincia ?? 'Neuquén',
+        ciudad: ubicacion?.ciudad ?? perfil?.ciudad ?? 'Neuquén',
+        provincia: ubicacion?.provincia ?? perfil?.provincia ?? 'Neuquén',
         pais: perfil?.pais ?? 'Argentina'
     }
     await prisma.perfil.upsert({
@@ -36,6 +37,8 @@ async function crearProfesor(datos: {
     biografia: string
     desfaseLat: number
     desfaseLng: number
+    ciudad: string
+    provincia: string
     idsMaterias: string[]
     contrasena: string
 }) {
@@ -49,7 +52,7 @@ async function crearProfesor(datos: {
         create: { email: datos.email, nombre: datos.nombre, contrasena: datos.contrasena, rol: 'profesor' }
     })
  
-    await completarPerfil(usuario.id_usuario, datos.biografia)
+    await completarPerfil(usuario.id_usuario, datos.biografia, { ciudad: datos.ciudad, provincia: datos.provincia })
  
     const ubicacion = {
         tarifa: datos.tarifa,
@@ -514,6 +517,8 @@ async function main() {
         biografia: 'Ingeniero con 8 anos de experiencia dando clases particulares.',
         desfaseLat: 0.004,
         desfaseLng: 0.004,
+        ciudad: 'Neuquén',
+        provincia: 'Neuquén',
         idsMaterias,
         contrasena
     })
@@ -526,6 +531,8 @@ async function main() {
         biografia: 'Cuenta de prueba para reservar sin pagar.',
         desfaseLat: -0.006,
         desfaseLng: 0.003,
+        ciudad: 'Neuquén',
+        provincia: 'Neuquén',
         idsMaterias,
         contrasena
     })
@@ -538,6 +545,8 @@ async function main() {
         biografia: 'Agregá materias desde la opción Mis materias.',
         desfaseLat: 0.002,
         desfaseLng: -0.005,
+        ciudad: 'Neuquén',
+        provincia: 'Neuquén',
         idsMaterias: [],
         contrasena
     })
@@ -549,8 +558,10 @@ async function main() {
             tarifa: 7500,
             descripcion: 'Matemática y física para secundaria y primeros años de universidad.',
             biografia: 'Profesora de ciencias exactas. Me gusta explicar con ejemplos cotidianos y ejercicios paso a paso.',
-            desfaseLat: 0.008,
-            desfaseLng: -0.004,
+            desfaseLat: 0.0169,
+            desfaseLng: 0.0644,
+            ciudad: 'Cipolletti',
+            provincia: 'Río Negro',
             idsMaterias: [idsMaterias[0], idsMaterias[1]]
         },
         {
@@ -559,8 +570,10 @@ async function main() {
             tarifa: 9000,
             descripcion: 'Apoyo en matemática, física y química, preparación de exámenes y resolución de problemas.',
             biografia: 'Ingeniero químico con experiencia en acompañamiento de estudiantes universitarios.',
-            desfaseLat: -0.009,
-            desfaseLng: -0.003,
+            desfaseLat: 0.0186,
+            desfaseLng: 0.0741,
+            ciudad: 'Cipolletti',
+            provincia: 'Río Negro',
             idsMaterias: [idsMaterias[0], idsMaterias[1], idsMaterias[2]]
         },
         {
@@ -569,8 +582,10 @@ async function main() {
             tarifa: 8500,
             descripcion: 'Clases de matemática y física con explicaciones claras y material de práctica.',
             biografia: 'Profesora de ciencias dedicada al aprendizaje personalizado para cada estudiante.',
-            desfaseLat: 0.012,
-            desfaseLng: 0.006,
+            desfaseLat: -0.0004,
+            desfaseLng: -0.1709,
+            ciudad: 'Plottier',
+            provincia: 'Neuquén',
             idsMaterias: [idsMaterias[0], idsMaterias[1]]
         },
         {
@@ -579,8 +594,10 @@ async function main() {
             tarifa: 7000,
             descripcion: 'Matemática, física y química: preparación de parciales y acompañamiento semanal.',
             biografia: 'Docente de ciencias con interés en conectar la teoría con ejercicios prácticos.',
-            desfaseLat: -0.004,
-            desfaseLng: 0.012,
+            desfaseLat: 0.0076,
+            desfaseLng: -0.1789,
+            ciudad: 'Plottier',
+            provincia: 'Neuquén',
             idsMaterias
         }
     ]
