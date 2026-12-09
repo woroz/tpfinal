@@ -1,13 +1,32 @@
 import { prisma } from '../utils/prisma.js'
 import { hashPassword } from '../utils/hash.js'
  
-// Ubicacion base de los datos de prueba (por defecto: Neuquen capital).
-// Para usar otra: SEED_LAT=-34.6 SEED_LNG=-58.4 npm run seed
+// Ejecutar con npm run seed solamente sobre una base de demostración.
+// Las cuentas @mentorar.test usan la contraseña prueba123, que se restablece al ejecutar la seed.
+// La presentación es el 9 de diciembre de 2026 a las 20:00 de Argentina (UTC-3).
+// Ubicación base: Neuquén capital; se puede cambiar con SEED_LAT y SEED_LNG.
 const LAT = Number(process.env.SEED_LAT ?? -38.9516)
 const LNG = Number(process.env.SEED_LNG ?? -68.0591)
  
 const CONTRASENA = 'prueba123'
 const DIAS_SEMANA = [0, 1, 2, 3, 4, 5, 6]
+const INICIO_PRESENTACION = new Date('2026-12-09T20:00:00-03:00')
+const FIN_PRESENTACION = new Date('2026-12-09T21:00:00-03:00')
+
+async function completarPerfil(idUsuario: string, biografia: string) {
+    const perfil = await prisma.perfil.findUnique({ where: { id_usuario: idUsuario } })
+    const datos = {
+        biografia: perfil?.biografia ?? biografia,
+        ciudad: perfil?.ciudad ?? 'Neuquén',
+        provincia: perfil?.provincia ?? 'Neuquén',
+        pais: perfil?.pais ?? 'Argentina'
+    }
+    await prisma.perfil.upsert({
+        where: { id_usuario: idUsuario },
+        update: datos,
+        create: { id_usuario: idUsuario, visibilidad: 'publico', ...datos }
+    })
+}
  
 async function crearProfesor(datos: {
     email: string
@@ -20,17 +39,17 @@ async function crearProfesor(datos: {
     idsMaterias: string[]
     contrasena: string
 }) {
+    const existente = await prisma.usuario.findUnique({ where: { email: datos.email } })
+    if (existente && existente.rol !== 'profesor') {
+        throw new Error(`${datos.email} ya existe con otro rol`)
+    }
     const usuario = await prisma.usuario.upsert({
         where: { email: datos.email },
         update: { nombre: datos.nombre, contrasena: datos.contrasena },
         create: { email: datos.email, nombre: datos.nombre, contrasena: datos.contrasena, rol: 'profesor' }
     })
  
-    await prisma.perfil.upsert({
-        where: { id_usuario: usuario.id_usuario },
-        update: { biografia: datos.biografia, visibilidad: 'publico' },
-        create: { id_usuario: usuario.id_usuario, biografia: datos.biografia, visibilidad: 'publico' }
-    })
+    await completarPerfil(usuario.id_usuario, datos.biografia)
  
     const ubicacion = {
         tarifa: datos.tarifa,
@@ -44,25 +63,28 @@ async function crearProfesor(datos: {
         create: { id_usuario: usuario.id_usuario, ...ubicacion }
     })
  
-    await prisma.profesorMateria.createMany({
-        data: datos.idsMaterias.map((id_materia) => ({ id_materia, id_profesor: profesor.id_profesor })),
-        skipDuplicates: true
-    })
+    if (datos.idsMaterias.length > 0) {
+        await prisma.profesorMateria.createMany({
+            data: datos.idsMaterias.map((id_materia) => ({ id_materia, id_profesor: profesor.id_profesor })),
+            skipDuplicates: true
+        })
+    }
  
     // Cada materia tiene un rango propio todos los días de la semana.
-    await prisma.disponibilidad.deleteMany({ where: { id_profesor: profesor.id_profesor } })
-    await prisma.disponibilidad.createMany({
-        data: DIAS_SEMANA.flatMap((diaSemana) =>
-            datos.idsMaterias.map((id_materia, indice) => ({
-                id_profesor: profesor.id_profesor,
-                diaSemana,
-                minutoInicio: 540 + indice * 180,
-                minutoFin: 720 + indice * 180,
-                id_materia,
-                estado: true
-            }))
-        )
-    })
+    if (datos.idsMaterias.length > 0 && await prisma.disponibilidad.count({ where: { id_profesor: profesor.id_profesor } }) === 0) {
+        await prisma.disponibilidad.createMany({
+            data: DIAS_SEMANA.flatMap((diaSemana) =>
+                datos.idsMaterias.map((id_materia, indice) => ({
+                    id_profesor: profesor.id_profesor,
+                    diaSemana,
+                    minutoInicio: 540 + indice * 180,
+                    minutoFin: 720 + indice * 180,
+                    id_materia,
+                    estado: true
+                }))
+            )
+        })
+    }
  
     return profesor
 }
@@ -70,7 +92,7 @@ async function crearProfesor(datos: {
 async function crearClaseFutura(idProfesor: string, idMateria: string, nombreMateria: string, precio: number) {
     const titulo = `Clase abierta de ${nombreMateria} (demo)`
     const existente = await prisma.clase.findFirst({
-        where: { id_profesor: idProfesor, titulo }
+        where: { id_profesor: idProfesor, titulo, estado: 'disponible', fecha_hora_inicio: { gt: new Date() } }
     })
     if (existente) return
 
@@ -140,19 +162,80 @@ async function crearClaseConAlumno(idProfesor: string, idAlumno: string, idMater
         })
     }
 }
- 
-async function crearAlumno(email: string, nombre: string, contrasena: string) {
+
+async function crearClasesParaVideollamada(idProfesor: string, idsAlumnos: string[], idMateria: string) {
+    const ahora = new Date()
+    const inicioPrueba = ahora >= new Date(INICIO_PRESENTACION.getTime() - 20 * 60_000) && ahora < FIN_PRESENTACION
+        ? FIN_PRESENTACION
+        : new Date(ahora.getTime() - 60_000)
+    const finPrueba = new Date(Math.min(
+        inicioPrueba.getTime() + 60 * 60_000,
+        inicioPrueba < INICIO_PRESENTACION ? INICIO_PRESENTACION.getTime() - 10 * 60_000 : Infinity
+    ))
+    const clases = [
+        { titulo: 'Videollamada de presentación (demo)', inicio: INICIO_PRESENTACION, fin: FIN_PRESENTACION },
+        { titulo: 'Videollamada de prueba (demo)', inicio: inicioPrueba, fin: finPrueba }
+    ]
+
+    for (const datos of clases) {
+        let clase = await prisma.clase.findFirst({
+            where: {
+                id_profesor: idProfesor,
+                titulo: datos.titulo,
+                estado: 'confirmada',
+                ...(datos.titulo.includes('prueba')
+                    ? { fecha_hora_fin: { gt: ahora } }
+                    : { fecha_hora_inicio: datos.inicio })
+            }
+        })
+        if (!clase) {
+            clase = await prisma.clase.create({
+                data: {
+                    id_profesor: idProfesor,
+                    id_materia: idMateria,
+                    titulo: datos.titulo,
+                    tema: 'Repaso de funciones',
+                    contenido: 'Clase grupal de demostración para ingresar a la videollamada.',
+                    fecha_hora_inicio: datos.inicio,
+                    fecha_hora_fin: datos.fin,
+                    cupo_maximo: idsAlumnos.length,
+                    precio: 0,
+                    tipo: 'grupal',
+                    origen: 'profesor',
+                    estado: 'confirmada'
+                }
+            })
+        }
+        for (const idAlumno of idsAlumnos) {
+            const inscripcion = await prisma.inscripcion.findFirst({
+                where: { id_clase: clase.id_clase, id_alumno: idAlumno }
+            })
+            if (!inscripcion) {
+                await prisma.inscripcion.create({
+                    data: { id_clase: clase.id_clase, id_alumno: idAlumno, estado: 'confirmada' }
+                })
+            } else if (inscripcion.estado !== 'confirmada') {
+                await prisma.inscripcion.update({
+                    where: { id_inscripcion: inscripcion.id_inscripcion },
+                    data: { estado: 'confirmada', expiraEn: null }
+                })
+            }
+        }
+    }
+}
+
+async function crearAlumno(email: string, nombre: string, contrasena: string, biografia = 'Estudiante interesado en aprender con clases particulares.') {
+    const existente = await prisma.usuario.findUnique({ where: { email } })
+    if (existente && existente.rol !== 'alumno') {
+        throw new Error(`${email} ya existe con otro rol`)
+    }
     const usuario = await prisma.usuario.upsert({
         where: { email },
         update: { nombre, contrasena },
         create: { email, nombre, contrasena, rol: 'alumno' }
     })
  
-    await prisma.perfil.upsert({
-        where: { id_usuario: usuario.id_usuario },
-        update: { visibilidad: 'publico' },
-        create: { id_usuario: usuario.id_usuario, visibilidad: 'publico' }
-    })
+    await completarPerfil(usuario.id_usuario, biografia)
  
     const datos = { nivel_educativo: 'Universitario', latitud_alum: LAT, longitud_alum: LNG }
     return prisma.alumno.upsert({
@@ -163,6 +246,10 @@ async function crearAlumno(email: string, nombre: string, contrasena: string) {
 }
 
 async function crearAdmin(contrasena: string) {
+    const existente = await prisma.usuario.findUnique({ where: { email: 'admin@mentorar.test' } })
+    if (existente && existente.rol !== 'admin') {
+        throw new Error('admin@mentorar.test ya existe con otro rol')
+    }
     return prisma.usuario.upsert({
         where: { email: 'admin@mentorar.test' },
         update: { nombre: 'Admin Demo', contrasena, rol: 'admin' },
@@ -181,13 +268,6 @@ async function crearClaseDadaConResena(idProfesor: string, idAlumno: string, idM
     const titulo = 'Clase de Matematica (demo)'
     const existente = await prisma.clase.findFirst({ where: { id_profesor: idProfesor, titulo } })
     if (existente) {
-        await prisma.clase.update({
-            where: { id_clase: existente.id_clase },
-            data: {
-                profesorAsistio: true,
-                profesorIngreso: existente.fecha_hora_inicio
-            }
-        })
         return
     }
  
@@ -281,33 +361,13 @@ async function crearClasesPruebaReclamos(idProfesor: string, idAlumno: string, i
                     profesorIngreso: caso.profesorIngreso
                 }
             })
-        } else {
-            clase = await prisma.clase.update({
-                where: { id_clase: clase.id_clase },
-                data: {
-                    fecha_hora_inicio: inicio,
-                    fecha_hora_fin: fin,
-                    estado: 'finalizada',
-                    profesorAsistio: caso.profesorAsistio,
-                    profesorIngreso: caso.profesorIngreso
-                }
-            })
-        }
-
-        if (!caso.profesorAsistio) {
-            await prisma.resena.deleteMany({ where: { id_clase: clase.id_clase } })
         }
 
         const inscripcion = await prisma.inscripcion.findFirst({
             where: { id_clase: clase.id_clase, id_alumno: idAlumno }
         })
 
-        if (inscripcion) {
-            await prisma.inscripcion.update({
-                where: { id_inscripcion: inscripcion.id_inscripcion },
-                data: { estado: 'confirmada', asistio: true }
-            })
-        } else {
+        if (!inscripcion) {
             await prisma.inscripcion.create({
                 data: {
                     id_clase: clase.id_clase,
@@ -327,17 +387,7 @@ Tercera ley, acción y reacción. Si yo empujo la pared, la pared me empuja a m�
 Para la próxima clase te dejo tres ejercicios de plano inclinado, que es donde se combinan las tres leyes y aparece la descomposición del peso en componentes. Tratá de hacer el diagrama de cuerpo libre antes de escribir cualquier ecuación. Y repasá trigonometría, seno y coseno, porque lo vamos a usar mucho. ¿Alguna duda? Perfecto, nos vemos el jueves.`
 
 // Clase ya dada con transcripción, para probar el resumen con IA.
-async function crearClaseConTranscripcion(idProfesor: string, idMateria: string) {
-    const usuarioAlumno = await prisma.usuario.findFirst({
-        where: { email: { contains: 'samuellopez', mode: 'insensitive' }, rol: 'alumno' },
-        include: { alumno: true }
-    })
-    if (!usuarioAlumno?.alumno) {
-        console.log('  Transcripción demo: no se encontró el alumno samuellopez, se omite.')
-        return
-    }
-    const idAlumno = usuarioAlumno.alumno.id_alumno
-
+async function crearClaseConTranscripcion(idProfesor: string, idMateria: string, idsAlumnos: string[]) {
     const titulo = 'Clase de Física con transcripción (demo)'
     let clase = await prisma.clase.findFirst({ where: { id_profesor: idProfesor, titulo } })
 
@@ -353,10 +403,10 @@ async function crearClaseConTranscripcion(idProfesor: string, idMateria: string)
                 contenido: 'Clase creada por la seed para probar el resumen de la transcripción.',
                 fecha_hora_inicio: inicio,
                 fecha_hora_fin: new Date(inicio.getTime() + 60 * 60 * 1000),
-                cupo_maximo: 1,
+                cupo_maximo: idsAlumnos.length,
                 precio: 0,
-                tipo: 'individual',
-                origen: 'reserva',
+                tipo: 'grupal',
+                origen: 'profesor',
                 estado: 'finalizada',
                 profesorAsistio: true,
                 profesorIngreso: inicio
@@ -364,22 +414,77 @@ async function crearClaseConTranscripcion(idProfesor: string, idMateria: string)
         })
     }
 
-    const inscripcion = await prisma.inscripcion.findFirst({ where: { id_clase: clase.id_clase, id_alumno: idAlumno } })
-    if (!inscripcion) {
-        await prisma.inscripcion.create({
-            data: { id_clase: clase.id_clase, id_alumno: idAlumno, estado: 'confirmada', asistio: true }
+    if (clase.cupo_maximo < idsAlumnos.length) {
+        clase = await prisma.clase.update({
+            where: { id_clase: clase.id_clase },
+            data: { cupo_maximo: idsAlumnos.length, tipo: 'grupal' }
         })
     }
+    for (const idAlumno of idsAlumnos) {
+        const inscripcion = await prisma.inscripcion.findFirst({ where: { id_clase: clase.id_clase, id_alumno: idAlumno } })
+        if (!inscripcion) {
+            await prisma.inscripcion.create({
+                data: { id_clase: clase.id_clase, id_alumno: idAlumno, estado: 'confirmada', asistio: true }
+            })
+        } else if (inscripcion.estado !== 'confirmada' || !inscripcion.asistio) {
+            await prisma.inscripcion.update({
+                where: { id_inscripcion: inscripcion.id_inscripcion },
+                data: { estado: 'confirmada', asistio: true, expiraEn: null }
+            })
+        }
+    }
 
-    // resumen en null para poder probar la generación cada vez que se corre la seed
     const transcripcion = { contenido: TRANSCRIPCION_DEMO, resumen: null, fecha_generacion: clase.fecha_hora_fin }
     await prisma.transcripcion.upsert({
         where: { id_clase: clase.id_clase },
-        update: transcripcion,
+        update: {},
         create: { id_clase: clase.id_clase, idioma: 'es', visible_alumnos: true, ...transcripcion }
     })
 
-    console.log(`  Transcripción demo: ${usuarioAlumno.email} -> id_clase ${clase.id_clase}`)
+    const tituloQuiz = 'Leyes de Newton (demo)'
+    const quiz = await prisma.quiz.findFirst({ where: { id_clase: clase.id_clase, titulo: tituloQuiz } })
+    if (!quiz) {
+        await prisma.quiz.create({
+            data: {
+                id_clase: clase.id_clase,
+                id_profesor: idProfesor,
+                titulo: tituloQuiz,
+                estado: true,
+                preguntas: {
+                    create: [
+                        {
+                            orden: 1,
+                            enunciado: '¿Qué sucede cuando la fuerza neta sobre un cuerpo es cero?',
+                            opciones: { create: [
+                                { texto: 'Mantiene su estado de reposo o movimiento rectilíneo uniforme', es_correcto: true },
+                                { texto: 'Siempre acelera', es_correcto: false },
+                                { texto: 'Siempre se detiene', es_correcto: false }
+                            ] }
+                        },
+                        {
+                            orden: 2,
+                            enunciado: '¿Cuál es la aceleración de un carrito de 5 kg con una fuerza neta de 20 N?',
+                            opciones: { create: [
+                                { texto: '4 m/s²', es_correcto: true },
+                                { texto: '5 m/s²', es_correcto: false },
+                                { texto: '100 m/s²', es_correcto: false }
+                            ] }
+                        },
+                        {
+                            orden: 3,
+                            enunciado: '¿Por qué las fuerzas de acción y reacción no se anulan?',
+                            opciones: { create: [
+                                { texto: 'Porque actúan sobre cuerpos distintos', es_correcto: true },
+                                { texto: 'Porque tienen distinta magnitud', es_correcto: false },
+                                { texto: 'Porque actúan en la misma dirección', es_correcto: false }
+                            ] }
+                        }
+                    ]
+                }
+            }
+        })
+    }
+    console.log(`  Transcripción y quiz: id_clase ${clase.id_clase}`)
 }
 
 async function main() {
@@ -425,7 +530,7 @@ async function main() {
         contrasena
     })
 
-    await crearProfesor({
+    const profesorSinMaterias = await crearProfesor({
         email: 'profesorsinmaterias@mentorar.test',
         nombre: 'Profesor Sin Materias',
         tarifa: 7000,
@@ -436,8 +541,66 @@ async function main() {
         idsMaterias: [],
         contrasena
     })
+
+    const profesoresPresentacion = [
+        {
+            email: 'lucia.profesor@mentorar.test',
+            nombre: 'Lucía Fernández',
+            tarifa: 7500,
+            descripcion: 'Matemática y física para secundaria y primeros años de universidad.',
+            biografia: 'Profesora de ciencias exactas. Me gusta explicar con ejemplos cotidianos y ejercicios paso a paso.',
+            desfaseLat: 0.008,
+            desfaseLng: -0.004,
+            idsMaterias: [idsMaterias[0], idsMaterias[1]]
+        },
+        {
+            email: 'martin.profesor@mentorar.test',
+            nombre: 'Martín González',
+            tarifa: 9000,
+            descripcion: 'Apoyo en matemática, física y química, preparación de exámenes y resolución de problemas.',
+            biografia: 'Ingeniero químico con experiencia en acompañamiento de estudiantes universitarios.',
+            desfaseLat: -0.009,
+            desfaseLng: -0.003,
+            idsMaterias: [idsMaterias[0], idsMaterias[1], idsMaterias[2]]
+        },
+        {
+            email: 'valentina.profesor@mentorar.test',
+            nombre: 'Valentina Ruiz',
+            tarifa: 8500,
+            descripcion: 'Clases de matemática y física con explicaciones claras y material de práctica.',
+            biografia: 'Profesora de ciencias dedicada al aprendizaje personalizado para cada estudiante.',
+            desfaseLat: 0.012,
+            desfaseLng: 0.006,
+            idsMaterias: [idsMaterias[0], idsMaterias[1]]
+        },
+        {
+            email: 'diego.profesor@mentorar.test',
+            nombre: 'Diego Pérez',
+            tarifa: 7000,
+            descripcion: 'Matemática, física y química: preparación de parciales y acompañamiento semanal.',
+            biografia: 'Docente de ciencias con interés en conectar la teoría con ejercicios prácticos.',
+            desfaseLat: -0.004,
+            desfaseLng: 0.012,
+            idsMaterias
+        }
+    ]
+    const profesores = []
+    for (const datos of profesoresPresentacion) {
+        profesores.push(await crearProfesor({ ...datos, contrasena }))
+    }
  
     const alumno = await crearAlumno('alumno@mentorar.test', 'Alumno Demo', contrasena)
+    const alumnosPresentacion = [
+        { email: 'sofia.alumno@mentorar.test', nombre: 'Sofía Martínez', biografia: 'Estudiante universitaria que busca reforzar matemática.' },
+        { email: 'tomas.alumno@mentorar.test', nombre: 'Tomás García', biografia: 'Estudiante interesado en física y resolución de problemas.' },
+        { email: 'camila.alumno@mentorar.test', nombre: 'Camila López', biografia: 'Estudiante preparando sus exámenes de ciencias exactas.' },
+        { email: 'mateo.alumno@mentorar.test', nombre: 'Mateo Díaz', biografia: 'Estudiante que disfruta aprender con ejemplos prácticos.' }
+    ]
+    const alumnos = []
+    for (const datos of alumnosPresentacion) {
+        alumnos.push(await crearAlumno(datos.email, datos.nombre, contrasena, datos.biografia))
+    }
+    const idsAlumnos = [alumno.id_alumno, ...alumnos.map((a) => a.id_alumno)]
     await crearAdmin(contrasena)
  
     await crearClaseDadaConResena(profesor.id_profesor, alumno.id_alumno, idsMaterias[0], 8000)
@@ -445,7 +608,14 @@ async function main() {
     await crearClaseFutura(profesor.id_profesor, idsMaterias[0], 'Matematica', 8000)
     await crearClaseFutura(profesorGratis.id_profesor, idsMaterias[1], 'Fisica', 0)
     await crearClaseConAlumno(profesor.id_profesor, alumno.id_alumno, idsMaterias[0])
-    await crearClaseConTranscripcion(profesor.id_profesor, idsMaterias[1])
+    await crearClasesParaVideollamada(profesor.id_profesor, idsAlumnos, idsMaterias[0])
+    for (const profesorDemo of [profesor, profesorGratis, profesorSinMaterias, ...profesores]) {
+        await crearClaseConTranscripcion(profesorDemo.id_profesor, idsMaterias[1], idsAlumnos)
+    }
+    for (const [indice, profesorPresentacion] of profesores.entries()) {
+        await crearClaseFutura(profesorPresentacion.id_profesor, idsMaterias[0], 'Matematica', profesoresPresentacion[indice].tarifa)
+        await crearClaseDadaConResena(profesorPresentacion.id_profesor, alumnos[indice].id_alumno, idsMaterias[0], profesoresPresentacion[indice].tarifa)
+    }
 
     console.log('Datos de prueba cargados')
     console.log(`  Contrasena de todas las cuentas: ${CONTRASENA}`)
@@ -453,11 +623,15 @@ async function main() {
     console.log('  Profesor (8000):    profesor@mentorar.test')
     console.log('  Profesor (gratis):  profesorgratis@mentorar.test')
     console.log('  Profesor sin materias: profesorsinmaterias@mentorar.test')
+    console.log(`  Profesores adicionales: ${profesoresPresentacion.map((p) => p.email).join(', ')}`)
+    console.log(`  Alumnos adicionales: ${alumnosPresentacion.map((a) => a.email).join(', ')}`)
     console.log('  Admin:               admin@mentorar.test')
     console.log(`  Ubicacion base: ${LAT}, ${LNG}`)
     console.log(`  id_profesor demo: ${profesor.id_profesor}`)
     console.log('  Reclamos: alumno@mentorar.test tiene dos clases históricas de prueba; solo una permite reclamar.')
-    console.log('  Horarios: Matemática 09:00-12:00, Física 12:00-15:00, Química 15:00-18:00; todos los días')
+    console.log('  Horarios de reserva: franjas diarias por materia, a partir de las 09:00.')
+    console.log('  Videollamada de presentación: 9 de diciembre de 2026 de 20:00 a 21:00 (Argentina).')
+    console.log('  Videollamada de prueba: disponible al ejecutar la seed, salvo cerca de la presentación, cuando se programa para después.')
 }
  
 main()
