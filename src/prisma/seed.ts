@@ -253,7 +253,7 @@ async function crearAdmin(contrasena: string) {
     if (existente && existente.rol !== 'admin') {
         throw new Error('admin@mentorar.test ya existe con otro rol')
     }
-    return prisma.usuario.upsert({
+    const usuario = await prisma.usuario.upsert({
         where: { email: 'admin@mentorar.test' },
         update: { nombre: 'Admin Demo', contrasena, rol: 'admin' },
         create: {
@@ -263,6 +263,8 @@ async function crearAdmin(contrasena: string) {
             rol: 'admin'
         }
     })
+    await completarPerfil(usuario.id_usuario, 'Cuenta de administración para la presentación.')
+    return usuario
 }
  
 // Una clase ya dada, pagada y con resena, para que el perfil, "Mis clases"
@@ -417,12 +419,6 @@ async function crearClaseConTranscripcion(idProfesor: string, idMateria: string,
         })
     }
 
-    if (clase.cupo_maximo < idsAlumnos.length) {
-        clase = await prisma.clase.update({
-            where: { id_clase: clase.id_clase },
-            data: { cupo_maximo: idsAlumnos.length, tipo: 'grupal' }
-        })
-    }
     for (const idAlumno of idsAlumnos) {
         const inscripcion = await prisma.inscripcion.findFirst({ where: { id_clase: clase.id_clase, id_alumno: idAlumno } })
         if (!inscripcion) {
@@ -435,6 +431,15 @@ async function crearClaseConTranscripcion(idProfesor: string, idMateria: string,
                 data: { estado: 'confirmada', asistio: true, expiraEn: null }
             })
         }
+    }
+    const inscriptos = await prisma.inscripcion.count({
+        where: { id_clase: clase.id_clase, estado: 'confirmada' }
+    })
+    if (clase.cupo_maximo < inscriptos || (inscriptos > 1 && clase.tipo !== 'grupal')) {
+        clase = await prisma.clase.update({
+            where: { id_clase: clase.id_clase },
+            data: { cupo_maximo: Math.max(clase.cupo_maximo, inscriptos), tipo: 'grupal' }
+        })
     }
 
     const transcripcion = { contenido: TRANSCRIPCION_DEMO, resumen: null, fecha_generacion: clase.fecha_hora_fin }
